@@ -1,0 +1,10 @@
+[project]
+name = "delta-jepa"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "stable-pretraining>=0.1.8",
+    "stable-worldmodel>=0.1.1",
+]

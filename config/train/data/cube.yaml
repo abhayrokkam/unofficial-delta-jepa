@@ -1,0 +1,10 @@
+history_size: 3
+dataset:
+  name: ogbench/cube_single_expert.h5
+  num_steps: ${num_steps}
+  frameskip: 5
+  keys_to_load:
+    - pixels
+    - action
+  keys_to_cache:
+    - action

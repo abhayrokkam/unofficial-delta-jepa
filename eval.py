@@ -26,29 +26,24 @@ def img_transform(cfg):
     return transform
 
 
-def get_episodes_length(dataset, episodes):
-    col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-
-    episode_idx = dataset.get_col_data(col_name)
-    step_idx = dataset.get_col_data("step_idx")
-    lengths = []
-    for ep_id in episodes:
-        lengths.append(np.max(step_idx[episode_idx == ep_id]) + 1)
-    return np.array(lengths)
+def select_starts(lengths, episodes, num_eval, goal_offset, seed):
+    rng = np.random.default_rng(seed)
+    eligible = episodes[lengths[episodes] > goal_offset]
+    selected = rng.choice(eligible, size=num_eval, replace=False)
+    starts = [int(rng.integers(lengths[ep] - goal_offset)) for ep in selected]
+    return selected, starts
 
 
 def get_dataset(cfg, dataset_name):
     dataset_path = Path(cfg.cache_dir or swm.data.utils.get_cache_dir())
-    dataset = swm.data.HDF5Dataset(
-        dataset_name,
-        keys_to_cache=cfg.dataset.keys_to_cache,
-        cache_dir=dataset_path,
+    dataset = swm.data.load_dataset(
+        dataset_name, keys_to_cache=cfg.dataset.keys_to_cache, cache_dir=dataset_path,
     )
     return dataset
 
 @hydra.main(version_base=None, config_path="./config/eval", config_name="pusht")
 def run(cfg: DictConfig):
-    """Run evaluation of dinowm vs random policy."""
+    """Evaluate a world model or random policy on goal-conditioned control."""
     assert (
         cfg.plan_config.horizon * cfg.plan_config.action_block <= cfg.eval.eval_budget
     ), "Planning horizon must be smaller than or equal to eval_budget"
@@ -68,6 +63,16 @@ def run(cfg: DictConfig):
     col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
     ep_indices, _ = np.unique(stats_dataset.get_col_data(col_name), return_index=True)
 
+    metadata = None
+    if cfg.policy != 'random':
+        checkpoint = Path(swm.data.utils.get_cache_dir(sub_folder='checkpoints'), cfg.policy)
+        metadata_path = (checkpoint.parent if checkpoint.suffix == '.pt' else checkpoint) / 'training_data.npz'
+        if metadata_path.exists():
+            metadata = np.load(metadata_path)
+            assert cfg.eval.dataset_name == str(metadata['dataset_name'])
+            episode_ids = dataset.get_col_data(col_name)[dataset.offsets]
+            ep_indices = episode_ids[metadata[cfg.eval.split]]
+
     process = {}
     for col in cfg.dataset.keys_to_cache:
         if col in ["pixels"]:
@@ -75,7 +80,13 @@ def run(cfg: DictConfig):
         processor = preprocessing.StandardScaler()
         col_data = stats_dataset.get_col_data(col)
         col_data = col_data[~np.isnan(col_data).any(axis=1)]
-        processor.fit(col_data)
+        if metadata is not None and col == 'action':
+            processor.mean_ = metadata['action_mean']
+            processor.scale_ = metadata['action_std']
+            processor.var_ = processor.scale_ ** 2
+            processor.n_features_in_ = len(processor.mean_)
+        else:
+            processor.fit(col_data)
         process[col] = processor
 
         if col != "action":
@@ -90,7 +101,10 @@ def run(cfg: DictConfig):
         model = model.eval()
         model.requires_grad_(False)
         model.interpolate_pos_encoding = True
-        config = swm.PlanConfig(**cfg.plan_config)
+        plan_config = OmegaConf.to_container(cfg.plan_config)
+        if hasattr(model, 'history_size'):
+            plan_config['history_len'] = model.history_size
+        config = swm.PlanConfig(**plan_config)
         solver = hydra.utils.instantiate(cfg.solver, model=model)
         policy = swm.policy.WorldModelPolicy(
             solver=solver, config=config, process=process, transform=transform
@@ -100,41 +114,19 @@ def run(cfg: DictConfig):
         policy = swm.policy.RandomPolicy()
 
     results_path = (
-        Path(swm.data.utils.get_cache_dir(), cfg.policy).parent
+        (checkpoint.parent if checkpoint.suffix == '.pt' else checkpoint)
         if cfg.policy != "random"
         else Path(__file__).parent
     )
 
-    # sample the episodes and the starting indices
-    episode_len = get_episodes_length(dataset, ep_indices)
-    max_start_idx = episode_len - cfg.eval.goal_offset_steps - 1
-    max_start_idx_dict = {ep_id: max_start_idx[i] for i, ep_id in enumerate(ep_indices)}
-    # Map each dataset row’s episode_idx to its max_start_idx
-    col_name = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-    max_start_per_row = np.array(
-        [max_start_idx_dict[ep_id] for ep_id in dataset.get_col_data(col_name)]
+    # Sample one start from each distinct held-out trajectory.
+    episode_ids = dataset.get_col_data(col_name)[dataset.offsets]
+    episode_ordinals = np.flatnonzero(np.isin(episode_ids, ep_indices))
+    selected, eval_start_idx = select_starts(
+        dataset.lengths, episode_ordinals, cfg.eval.num_eval,
+        cfg.eval.goal_offset_steps, cfg.seed,
     )
-
-    # remove all the lines of dataset for which dataset['step_idx'] > max_start_per_row
-    valid_mask = dataset.get_col_data("step_idx") <= max_start_per_row
-    valid_indices = np.nonzero(valid_mask)[0]
-    print(valid_mask.sum(), "valid starting points found for evaluation.")
-
-    g = np.random.default_rng(cfg.seed)
-    random_episode_indices = g.choice(
-        len(valid_indices) - 1, size=cfg.eval.num_eval, replace=False
-    )
-
-    # sort increasingly to avoid issues with HDF5Dataset indexing
-    random_episode_indices = np.sort(valid_indices[random_episode_indices])
-
-    print(random_episode_indices)
-
-    eval_episodes = dataset.get_row_data(random_episode_indices)[col_name]
-    eval_start_idx = dataset.get_row_data(random_episode_indices)["step_idx"]
-
-    if len(eval_episodes) < cfg.eval.num_eval:
-        raise ValueError("Not enough episodes with sufficient length for evaluation.")
+    eval_episodes = episode_ids[selected]
 
     world.set_policy(policy)
 
@@ -143,7 +135,7 @@ def run(cfg: DictConfig):
     start_time = time.time()
     metrics = world.evaluate(
         dataset=dataset,
-        start_steps=eval_start_idx.tolist(),
+        start_steps=eval_start_idx,
         goal_offset=cfg.eval.goal_offset_steps,
         eval_budget=cfg.eval.eval_budget,
         episodes_idx=eval_episodes.tolist(),

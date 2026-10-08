@@ -1,0 +1,10 @@
+history_size: 1
+dataset:
+  name: tworoom.h5
+  num_steps: ${num_steps}
+  frameskip: 5
+  keys_to_load:
+    - pixels
+    - action
+  keys_to_cache:
+    - action

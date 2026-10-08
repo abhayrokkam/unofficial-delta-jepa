@@ -88,8 +88,9 @@ class Attention(nn.Module):
 class ConditionalBlock(nn.Module):
     """Transformer block with AdaLN-zero conditioning"""
 
-    def __init__(self, dim, heads, dim_head, mlp_dim, dropout=0.0):
+    def __init__(self, dim, heads, dim_head, mlp_dim, dropout=0.0, causal=True):
         super().__init__()
+        self.causal = causal
 
         self.attn = Attention(dim, heads=heads, dim_head=dim_head, dropout=dropout)
         self.mlp = FeedForward(dim, mlp_dim, dropout=dropout)
@@ -106,7 +107,7 @@ class ConditionalBlock(nn.Module):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
             self.adaLN_modulation(c).chunk(6, dim=-1)
         )
-        x = x + gate_msa * self.attn(modulate(self.norm1(x), shift_msa, scale_msa))
+        x = x + gate_msa * self.attn(modulate(self.norm1(x), shift_msa, scale_msa), causal=self.causal)
         x = x + gate_mlp * self.mlp(modulate(self.norm2(x), shift_mlp, scale_mlp))
         return x
 
@@ -142,6 +143,7 @@ class Transformer(nn.Module):
         mlp_dim,
         dropout=0.0,
         block_class=Block,
+        causal=True,
     ):
         super().__init__()
         self.norm = nn.LayerNorm(hidden_dim)
@@ -167,7 +169,9 @@ class Transformer(nn.Module):
 
         for _ in range(depth):
             self.layers.append(
-                block_class(hidden_dim, heads, dim_head, mlp_dim, dropout)
+                block_class(hidden_dim, heads, dim_head, mlp_dim, dropout, causal=causal)
+                if block_class is ConditionalBlock
+                else block_class(hidden_dim, heads, dim_head, mlp_dim, dropout)
             )
 
     def forward(self, x, c=None):
@@ -283,3 +287,31 @@ class ARPredictor(nn.Module):
         x = self.dropout(x)
         x = self.transformer(x, c)
         return x
+
+class LatentDifferenceActionDecoder(nn.Module):
+    """Decode N executed actions from z[t+N] - z[t] (paper Eq. 6)."""
+
+    def __init__(
+        self, latent_dim, action_dim, horizon=5, depth=3, heads=8,
+        dim_head=64, mlp_dim=512, dropout=0.0,
+    ):
+        super().__init__()
+        self.horizon = horizon
+        self.action_queries = nn.Parameter(torch.randn(1, horizon, latent_dim) * 0.02)
+        self.transformer = Transformer(
+            latent_dim, latent_dim, action_dim, depth, heads, dim_head,
+            mlp_dim, dropout, block_class=ConditionalBlock, causal=False,
+        )
+
+    def forward(self, delta):
+        queries = self.action_queries.expand(delta.size(0), -1, -1)
+        return self.transformer(queries, delta.unsqueeze(1))
+
+    def loss(self, emb, actions):
+        N = self.horizon
+        delta = emb[:, N:] - emb[:, :-N]
+        targets = torch.stack(
+            [actions[:, t:t + N] for t in range(emb.size(1) - N)], dim=1,
+        )
+        predictions = self(delta.flatten(0, 1)).reshape_as(targets)
+        return F.mse_loss(predictions, targets)

@@ -58,3 +58,46 @@ class SaveCkptCallback(Callback):
             config=self.cfg,
             filename=f'weights_epoch_{epoch}.pt',
         )
+
+class ActionPreprocessor:
+    """Normalize predictor inputs and retain unnormalized LDAD targets."""
+
+    def __init__(self, mean, std, num_steps):
+        self.normalize = ZScoreNormalizer(mean, std)
+        self.num_steps = num_steps
+
+    def __call__(self, sample):
+        action = sample['action'].float()
+        sample['raw_action'] = action.reshape(self.num_steps, -1).clone()
+        sample['action'] = self.normalize(action)
+        return sample
+
+
+def split_trajectories(dataset, val_count=50, test_count=500, seed=3072):
+    """Hold out complete trajectories, then select their dataset windows."""
+    episodes = np.flatnonzero(dataset.lengths >= dataset.span)
+    episodes = np.random.default_rng(seed).permutation(episodes)
+    assert len(episodes) > val_count + test_count
+    splits = {
+        'val': episodes[:val_count],
+        'test': episodes[val_count:val_count + test_count],
+        'train': episodes[val_count + test_count:],
+    }
+    clip_episodes = np.array([ep for ep, _ in dataset.clip_indices])
+    subsets = {
+        key: torch.utils.data.Subset(
+            dataset, np.flatnonzero(np.isin(clip_episodes, ids)).tolist(),
+        ) for key, ids in splits.items()
+    }
+    return subsets, splits
+
+
+def fit_action_stats(dataset, episodes):
+    actions = dataset.get_col_data('action')
+    rows = np.concatenate([
+        np.arange(dataset.offsets[ep], dataset.offsets[ep] + dataset.lengths[ep])
+        for ep in episodes
+    ])
+    actions = torch.from_numpy(actions[rows])
+    actions = actions[~torch.isnan(actions).any(dim=1)]
+    return actions.mean(0), actions.std(0, correction=0)

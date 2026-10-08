@@ -145,9 +145,43 @@ class JEPA(nn.Module):
         goal.pop("action")
         goal = self.encode(goal)
 
-        info_dict["goal_emb"] = goal["emb"]
+        info_dict["goal_emb"] = goal["emb"].unsqueeze(1)
         info_dict = self.rollout(info_dict, action_candidates)
 
         cost = self.criterion(info_dict)
         
         return cost
+
+class DeltaJEPA(JEPA):
+    """LeWM encoder/predictor with displacement-only action supervision."""
+
+    def __init__(
+        self, encoder, predictor, action_encoder, action_decoder,
+        projector=None, pred_proj=None, history_size=3,
+    ):
+        super().__init__(encoder, predictor, action_encoder, projector, pred_proj)
+        self.action_decoder = action_decoder
+        self.history_size = history_size
+
+    def losses(self, output, raw_actions, action_weight=10.0):
+        emb, act_emb = output['emb'], output['act_emb']
+        # Teacher forcing over the full LDAD window with LeWM's context length
+        predictions = []
+        for t in range(emb.size(1) - 1):
+            start = max(0, t + 1 - self.history_size)
+            predictions.append(self.predict(
+                emb[:, start:t + 1], act_emb[:, start:t + 1],
+            )[:, -1:])
+        pred_emb = torch.cat(predictions, dim=1)
+        pred_loss = F.mse_loss(pred_emb, emb[:, 1:])
+        action_loss = self.action_decoder.loss(emb, raw_actions)
+        return {
+            'pred_loss': pred_loss,
+            'action_loss': action_loss,
+            'loss': pred_loss + action_weight * action_loss,
+        }
+
+    def rollout(self, info, action_sequence, history_size=None):
+        return super().rollout(
+            info, action_sequence, history_size or self.history_size,
+        )

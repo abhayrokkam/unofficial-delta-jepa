@@ -1,0 +1,44 @@
+defaults:
+  - _self_
+  - launcher: local
+  - data: pusht
+  - model: delta_jepa
+
+output_model_name: delta_jepa
+subdir: null
+
+num_workers: 6
+val_trajectories: 50
+test_trajectories: 500
+split_seed: 3072
+ckpt_path: null
+seed: 3072
+img_size: 224
+embed_dim: 192
+history_size: ${data.history_size}
+
+trainer:
+  max_epochs: 50
+  devices: 1
+  accelerator: gpu
+  precision: bf16
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 128
+  num_workers: ${num_workers}
+  persistent_workers: True
+  prefetch_factor: 3
+  pin_memory: True
+
+optimizer:
+  type: AdamW
+  lr: 5e-5
+  weight_decay: 1e-3
+
+num_preds: 1
+num_steps: 6
+
+loss:
+  action:
+    weight: 10.0

@@ -1,0 +1,115 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- uv ---
+.uv/
+
+# --- Packaging / builds ---
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+*.nbconvert.ipynb
+
+# --- Testing / coverage ---
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.pyre/
+.ruff_cache/
+
+# --- Type checkers / linters ---
+.dmypy.json
+dmypy.json
+.pytype/
+
+# --- IDEs / editors ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+
+# --- Environment / secrets ---
+.env
+.env.*
+!.env.example
+
+# --- AI / ML experiment outputs ---
+checkpoints/
+runs/
+wandb/
+mlruns/
+tensorboard/
+outputs/
+artifacts/
+
+# --- Large model/data files ---
+data/
+datasets/
+models/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+
+# --- Hugging Face / caches ---
+.huggingface/
+.cache/
+hf_cache/
+
+# --- GPU / compiled caches ---
+*.triton/
+.triton/
+.nv/
+__pycache__/
+
+# --- Logs ---
+*.log
+logs/
+
+# --- Temporary files ---
+tmp/
+temp/
+*.tmp
+
+# --- Research-specific local files ---
+notes_private/
+scratch/
+local/
+
+# Exclude configs for data
+!config/train/data/
+!config/train/data/*.yaml
+
+# Slurm
+scripts
+
+# Personal notes
+issues
+NOTES.md
+UPDATES.md

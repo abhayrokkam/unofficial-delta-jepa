@@ -149,11 +149,42 @@ Control uses the Cross-Entropy Method (CEM): 300 candidate sequences, 30 elites,
 
 These planning settings follow LeWM. Evaluation writes the resolved evaluation configuration, metrics, and videos beside the selected model export.
 
-### Reproducibility and verification
+### Two-Room results
 
-The paper reports three independent seeds. Its seed values are not disclosed; the following are chosen repository values.
+The epoch-50 checkpoints were evaluated on **303 distinct held-out test trajectories per seed**, using the original saved splits and action statistics. All three runs used identical train/validation/test splits (9,450 / 50 / 500 trajectories), the same ordered evaluation episodes, case seed `42`, and start step `0`. The selected episodes do not intersect the saved training split. Only 303 of the 500 reserved test trajectories support the 100-step goal offset; all 303 were evaluated, without replacement.
 
-`TBC`
+| Training seed | Successful episodes | Failed episodes | Success rate |
+| --- | --- | --- | --- |
+| 3072 | 241 / 303 | 62 / 303 | 79.54% |
+| 3073 | 268 / 303 | 35 / 303 | 88.45% |
+| 3074 | 261 / 303 | 42 / 303 | 86.14% |
+
+**Mean success rate: 84.71% ± 3.78 percentage points.** The mean and population standard deviation (`ddof=0`) are computed across the three unrounded seed success rates. These are three model evaluations on the same 303 cases. The paper's exact seed values are not disclosed; 3072–3074 are chosen repository values.
+
+Evaluation used CEM with 300 candidates, 30 elites, 10 iterations, a five-step model horizon, a 100-environment-step goal offset, and a 150-environment-step control budget. Each run loaded `weights_epoch_50.pt`. This is a **reduced-size held-out control evaluation**, not the paper's 500-trajectory benchmark.
+
+#### Example episodes
+
+The clips below are the first successful and first failed cases in seed 3072's recorded evaluation order. They illustrate outcomes. Both start at step `0`, with the recorded goal at step `100`. The previews show the final frame; video panels are agent, recorded dataset trajectory, and goal, from left to right. Click its MP4 link for the video.
+
+| Successful episode | Failed episode |
+| --- | --- |
+| [![Successful Two-Room episode, final frame](assets/tworoom/seed-3072-env-0-success.png)](assets/tworoom/seed-3072-env-0-success.mp4) | [![Failed Two-Room episode, final frame](assets/tworoom/seed-3072-env-5-failure.png)](assets/tworoom/seed-3072-env-5-failure.mp4) |
+| Seed 3072 · episode ID `780` · [Watch MP4](assets/tworoom/seed-3072-env-0-success.mp4) | Seed 3072 · episode ID `4525` · [Watch MP4](assets/tworoom/seed-3072-env-5-failure.mp4) |
+
+#### Evaluation protocol and comparison with the paper
+
+The Delta-JEPA paper reports control evaluation on 500 held-out test trajectories. This reproduction evaluates each of the three trained models on the same **303 held-out trajectories**, using a 100-step goal offset and a 150-step control budget.
+
+The reduced evaluation population arises from a difference between training-window and control-evaluation eligibility. The original split was constructed using the training reader’s minimum requirement of 30 raw timestep rows for six observations with frame skip five. Two-Room control evaluation requires at least 101 observations to provide the recorded goal at a 100-step offset. Of the 500 reserved test trajectories, only 303 satisfy this requirement.
+
+The original splits and action statistics were retained. Evaluation used all 303 eligible test trajectories without replacement, with no trajectories drawn from the training population. These results therefore measure held-out control performance, but use a smaller evaluation population than the paper’s benchmark.
+
+#### Learning-rate schedule
+
+Training retains LeWM’s `LinearWarmupCosineAnnealingLR` schedule: approximately 1% linear warmup followed by cosine decay to zero under the installed `stable-pretraining` defaults. The configured learning rate of `5e-5` is the peak learning rate.
+
+This schedule was retained to preserve the underlying LeWM training procedure while adopting Delta-JEPA’s reported learning rate and 50-epoch training duration. The Delta-JEPA paper does not specify a warmup duration or learning-rate decay schedule. Consequently, the inherited schedule is an implementation choice rather than a confirmed author setting, and its equivalence to the paper’s training procedure remains unverified.
 
 ## Undetermined implementation choices
 

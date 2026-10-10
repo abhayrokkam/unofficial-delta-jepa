@@ -1,4 +1,5 @@
 history_size: 3
+goal_offset_steps: 25
 dataset:
   name: pusht_expert_train.h5
   num_steps: ${num_steps}

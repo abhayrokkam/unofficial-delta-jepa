@@ -13,7 +13,7 @@ from omegaconf import OmegaConf, open_dict
 
 from module import SIGReg
 from utils import (
-    ActionPreprocessor, fit_action_stats, split_trajectories,
+    ActionPreprocessor, fit_action_stats, split_trajectories, require_new_export_directory,
     get_column_normalizer, get_img_preprocessor, SaveCkptCallback,
 )
 
@@ -67,6 +67,9 @@ def run(cfg):
 
     pl.seed_everything(cfg.seed, workers=True)
     is_delta = cfg.loss.get('action') is not None
+    if is_delta:
+        export_dir = Path(swm.data.utils.get_cache_dir(sub_folder='checkpoints'), cfg.output_model_name)
+        require_new_export_directory(export_dir)
     dataset_cfg = OmegaConf.to_container(cfg.data.dataset, resolve=True)
     dataset_name = dataset_cfg.pop("name")
     cache_dir = os.environ.get("LOCAL_DATASET_DIR", None)
@@ -78,11 +81,11 @@ def run(cfg):
     if is_delta:
         subsets, splits = split_trajectories(
             dataset, cfg.val_trajectories, cfg.test_trajectories, cfg.split_seed,
+            goal_offset_steps=cfg.data.goal_offset_steps,
         )
         train_set, val_set = subsets['train'], subsets['val']
         mean, std = fit_action_stats(dataset, splits['train'])
         transforms.append(ActionPreprocessor(mean, std, dataset.num_steps))
-        export_dir = Path(swm.data.utils.get_cache_dir(sub_folder='checkpoints'), cfg.output_model_name)
         export_dir.mkdir(parents=True, exist_ok=True)
         np.savez(
             export_dir / 'training_data.npz', **splits,

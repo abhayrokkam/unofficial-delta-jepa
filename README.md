@@ -22,10 +22,13 @@ The multi-step action decoder receives only the endpoint displacement:
 
 $$
 \Delta z_{t,N} = z_{t+N} - z_t, \qquad
-[\hat a_t, \ldots, \hat a_{t+N-1}] = D_\Theta(\Delta z_{t,N}).
+[\hat a_t^{\mathrm{norm}}, \ldots, \hat a_{t+N-1}^{\mathrm{norm}}] = D_\Theta(\Delta z_{t,N}).
 $$
 
 **LDAD predicts the entire action sequence simultaneously.** Its non-causal Transformer processes $N$ learned action queries together, with the displacement injected through Adaptive Layer Normalization (AdaLN). Each query has an ordered output slot; an earlier predicted action is not fed back to generate the next one. The forward dynamics predictor remains causal and is used autoregressively for planning.
+
+This implementation standardizes executed-action targets as `a_normalized = (a - action_mean) / action_std`, using the same training statistics as the forward predictor. Standardization is applied
+per action dimension before frame-skip blocks are packed, consistently in training and loss validation. The decoder receives only latent displacement. The paper's ambiguity about numerical normalization and its measured effect are discussed in [Ablations](#ablations).
 
 Training combines two mean-squared errors:
 
@@ -86,6 +89,7 @@ Select `tworoom`, `reacher`, or `cube` and supply the matching dataset path to t
 | Epochs | 50 | Delta-JEPA paper |
 | Learning rate | `5e-5` | Delta-JEPA paper |
 | Action loss weight | `10.0` | Delta-JEPA paper |
+| LDAD targets | Z-scored executed actions, sharing predictor mean/std | Implementation choice; see [Ablations](#ablations) |
 | Validation / test split | 50 / 500 whole trajectories | Delta-JEPA paper |
 | Batch size | 128 | Inherited LeWM setting |
 | Optimizer / weight decay | AdamW / `1e-3` | Inherited LeWM setting |
@@ -103,8 +107,6 @@ $STABLEWM_HOME/checkpoints/<output_model_name>/
 ├── ...
 └── weights_epoch_50.pt
 ```
-
-`training_data.npz` records train/validation/test episode ordinals, predictor action statistics, and the dataset name/path. Keep it alongside the model's `config.json` and weight files for evaluation. Training starts from scratch by default.
 
 The original LeWM training objective remains available:
 
@@ -128,7 +130,7 @@ python eval.py --config-name=pusht \
   eval.dataset_name="$DATASET"
 ```
 
-The `policy` path is relative to stable-worldmodel's checkpoint directory; an absolute path to the exported `.pt` file also works. Evaluation loads the saved action statistics and uses the saved held-out test trajectories. By default, it selects one valid start from each of 500 distinct test trajectories.
+The `policy` path is relative to stable-worldmodel's checkpoint directory; an absolute path to the exported `.pt` file also works. By default, it requests 500 distinct test trajectories. For existing Two-Room splits with only 303 eligible trajectories, values were explicitly set: `eval.num_eval=303` and `eval.case_seed=42`.
 
 For the 50-trajectory validation split:
 
@@ -151,26 +153,26 @@ These planning settings follow LeWM. Evaluation writes the resolved evaluation c
 
 ### Two-Room results
 
-The epoch-50 checkpoints were evaluated on **303 distinct held-out test trajectories per seed**, using the original saved splits and action statistics. All three runs used identical train/validation/test splits (9,450 / 50 / 500 trajectories), the same ordered evaluation episodes, case seed `42`, and start step `0`. The selected episodes do not intersect the saved training split. Only 303 of the 500 reserved test trajectories support the 100-step goal offset; all 303 were evaluated, without replacement.
+The **normalized LDAD-target** models were trained from scratch for seeds 3072, 3073, and 3074 and evaluated at epoch 50 on **303 distinct held-out test trajectories per seed**. Each run reused its original `training_data.npz` [(Ablations)](#ablations) byte-for-byte, preserving the 9,450 / 50 / 500 train/validation/test splits and action normalization statistics. The evaluation episode IDs and their order match the original runs, with case seed `42` and start step `0` for every case. No selected episode overlaps the training split. All 303 eligible test trajectories were evaluated without replacement.
 
 | Training seed | Successful episodes | Failed episodes | Success rate |
 | --- | --- | --- | --- |
-| 3072 | 241 / 303 | 62 / 303 | 79.54% |
-| 3073 | 268 / 303 | 35 / 303 | 88.45% |
-| 3074 | 261 / 303 | 42 / 303 | 86.14% |
+| 3072 | 264 / 303 | 39 / 303 | 87.13% |
+| 3073 | 276 / 303 | 27 / 303 | 91.09% |
+| 3074 | 267 / 303 | 36 / 303 | 88.12% |
 
-**Mean success rate: 84.71% ± 3.78 percentage points.** The mean and population standard deviation (`ddof=0`) are computed across the three unrounded seed success rates. These are three model evaluations on the same 303 cases. The paper's exact seed values are not disclosed; 3072–3074 are chosen repository values.
+**Mean success rate: 88.78% ± 1.68 percentage points.** The mean and population standard deviation are computed across the three unrounded seed success rates. These are three model evaluations on the same 303 cases. The paper's exact seed values are not disclosed; 3072–3074 are chosen repository values.
 
 Evaluation used CEM with 300 candidates, 30 elites, 10 iterations, a five-step model horizon, a 100-environment-step goal offset, and a 150-environment-step control budget. Each run loaded `weights_epoch_50.pt`. This is a **reduced-size held-out control evaluation**, not the paper's 500-trajectory benchmark.
 
 #### Example episodes
 
-The clips below are the first successful and first failed cases in seed 3072's recorded evaluation order. They illustrate outcomes. Both start at step `0`, with the recorded goal at step `100`. The previews show the final frame; video panels are agent, recorded dataset trajectory, and goal, from left to right. Click its MP4 link for the video.
+The clips below are the first successful and first failed cases in the normalized seed-3072 run's recorded evaluation order. Both start at step `0`, with the recorded goal at step `100`. The previews show the final frame; video panels are agent, recorded dataset trajectory, and goal, from left to right. Click a preview or its MP4 link.
 
 | Successful episode | Failed episode |
 | --- | --- |
-| [![Successful Two-Room episode, final frame](assets/tworoom/seed-3072-env-0-success.png)](assets/tworoom/seed-3072-env-0-success.mp4) | [![Failed Two-Room episode, final frame](assets/tworoom/seed-3072-env-5-failure.png)](assets/tworoom/seed-3072-env-5-failure.mp4) |
-| Seed 3072 · episode ID `780` · [Watch MP4](assets/tworoom/seed-3072-env-0-success.mp4) | Seed 3072 · episode ID `4525` · [Watch MP4](assets/tworoom/seed-3072-env-5-failure.mp4) |
+| [![Normalized-target successful Two-Room episode, final frame](assets/tworoom/normalized-seed-3072-env-0-success.png)](assets/tworoom/normalized-seed-3072-env-0-success.mp4) | [![Normalized-target failed Two-Room episode, final frame](assets/tworoom/normalized-seed-3072-env-5-failure.png)](assets/tworoom/normalized-seed-3072-env-5-failure.mp4) |
+| Seed 3072 · episode ID `780` · [Watch MP4](assets/tworoom/normalized-seed-3072-env-0-success.mp4) | Seed 3072 · episode ID `4525` · [Watch MP4](assets/tworoom/normalized-seed-3072-env-5-failure.mp4) |
 
 #### Evaluation protocol and comparison with the paper
 
@@ -192,14 +194,13 @@ The paper is the ground truth, but it does not specify every implementation deta
 
 | Unresolved detail | Current decision | Reason |
 | --- | --- | --- |
-| Meaning of `N=5` under frame skipping | Five sampled model steps across six observations. Each of five LDAD queries predicts a block of five raw actions. | Retains LeWM's action-block preprocessing. The paper does not establish whether N counts raw or frame-skipped steps. |
 | Prediction window and context | Predict all five transitions with sliding task-specific LeWM history, using shorter initial contexts. | Six observations support LDAD while preserving the predictor context; its history is not enlarged to fit the endpoint interval. |
 | LDAD residual stream and initialization | Width 192; queries initialized from Normal(0, 0.02); dropout 0; LeWM AdaLN-zero blocks; LayerNorm followed by a linear action output head. | Reuses the existing Transformer design. These details agree with [point-lewm](https://github.com/fafraob/point-lewm) code but are not established by the paper. Head dimension 64 does not determine the residual width. |
-| Numerical action scaling | Unnormalized executed actions for LDAD; z-scored inputs for the forward predictor. | Follows a literal raw-action target while preserving LeWM predictor preprocessing. The paper contrasts raw actions with state-delta proxies without specifying numerical normalization [(point-lewm)](https://github.com/fafraob/point-lewm); this choice affects the effective action-loss scale. |
+| Numerical action scaling | Z-scored executed actions for both LDAD targets and forward predictor inputs, using the same mean/std. | The paper does not establish numerical target normalization. This choice improved the paired Two-Room results at fixed λ=10; see [Ablations](#ablations). |
 | Optimizer and schedule | AdamW, betas (0.9, 0.999), epsilon `1e-8`, weight decay `1e-3`; 1% linear warmup from zero followed by cosine decay to zero. | Inherits the LeWM training framework. The paper states the learning rate but does not disclose these choices. |
 | Evaluation sampling and reporting | One seeded valid start per held-out trajectory; chosen run seeds 3072–3074. | Implements the trajectory protocol reproducibly. Exact author start states, seeds, and standard-deviation reporting convention are unavailable. |
 
-The unofficial [point-lewm](https://github.com/fafraob/point-lewm) repository was consulted for additional clues. Its normalized LDAD targets and five-frame predictor history differ from the choices here. Its code is not treated as an official Delta-JEPA implementation or as evidence that missing author details have been resolved.
+The unofficial [point-lewm](https://github.com/fafraob/point-lewm) repository was consulted for additional clues. Its normalized LDAD targets agree with the current implementation; its five-frame predictor history differs. Its code is not treated as an official Delta-JEPA implementation or as evidence that missing author details have been resolved.
 
 ## Citation
 
@@ -226,3 +227,42 @@ If this implementation supports your research, cite the original Delta-JEPA and 
   url           = {https://arxiv.org/abs/2603.19312}
 }
 ```
+
+## Ablations
+
+### LDAD action-target normalization
+
+The Delta-JEPA paper does not establish whether LDAD's executed-action targets are numerically normalized. The original implementation used unnormalized targets; the controlled experiment standardized them using the same saved action mean/std already used by the forward predictor. The unofficial [point-lewm](https://github.com/fafraob/point-lewm) implementation
+provided a clue for this choice, rather than evidence of the authors' preprocessing.
+
+Both variants were trained from scratch with seeds 3072–3074, identical saved splits and action statistics, and the same architecture, λ=10, optimizer, learning-rate schedule, batch size 128, and 50 training epochs. The control settings, 303 held-out episode IDs, starting steps, case seed, goal offset, and evaluation budget were also unchanged. Standardizing
+LDAD targets changes the effective scaling of its reconstruction loss while retaining the configured loss weight.
+
+| LDAD target scaling | Seed 3072 | Seed 3073 | Seed 3074 | Mean ± population SD |
+| --- | --- | --- | --- | --- |
+| Unnormalized | 79.54% | 88.45% | 86.14% | 84.71% ± 3.78 pp |
+| Normalized (current implementation) | 87.13% | 91.09% | 88.12% | 88.78% ± 1.68 pp |
+
+Normalization improved mean success by **4.07 percentage points**, with improvements on all three paired seeds. Values use 303 cases per seed and population standard deviation (`ddof=0`); means and differences are computed from unrounded rates. These results support using normalized targets in this implementation. They do not establish that the authors used this
+preprocessing, and the 303-case evaluation remains distinct from the paper's 500-trajectory benchmark.
+
+#### Original unnormalized-target results
+
+The original campaign evaluated epoch-50 checkpoints on the same 303 held-out cases using the saved splits and statistics. Its per-seed counts are retained here:
+
+| Training seed | Successful episodes | Failed episodes | Success rate |
+| --- | --- | --- | --- |
+| 3072 | 241 / 303 | 62 / 303 | 79.54% |
+| 3073 | 268 / 303 | 35 / 303 | 88.45% |
+| 3074 | 261 / 303 | 42 / 303 | 86.14% |
+
+**Mean success rate: 84.71% ± 3.78 percentage points**, using population standard deviation across the three unrounded seed rates.
+
+#### Original example episodes
+
+The clips below are from the original unnormalized-target baseline: the first successful and first failed cases in seed 3072's recorded evaluation order. They illustrate outcomes. Both start at step `0`, with the recorded goal at step `100`. The previews show the final frame; video panels are agent, recorded dataset trajectory, and goal, from left to right. Click its MP4 link for the video.
+
+| Successful episode | Failed episode |
+| --- | --- |
+| [![Successful Two-Room episode, final frame](assets/tworoom/seed-3072-env-0-success.png)](assets/tworoom/seed-3072-env-0-success.mp4) | [![Failed Two-Room episode, final frame](assets/tworoom/seed-3072-env-5-failure.png)](assets/tworoom/seed-3072-env-5-failure.mp4) |
+| Seed 3072 · episode ID `780` · [Watch MP4](assets/tworoom/seed-3072-env-0-success.mp4) | Seed 3072 · episode ID `4525` · [Watch MP4](assets/tworoom/seed-3072-env-5-failure.mp4) |

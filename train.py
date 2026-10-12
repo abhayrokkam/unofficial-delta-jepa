@@ -1,4 +1,5 @@
 import os
+import shutil
 from functools import partial
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from omegaconf import OmegaConf, open_dict
 
 from module import SIGReg
 from utils import (
-    ActionPreprocessor, fit_action_stats, split_trajectories, require_new_export_directory,
+    ActionPreprocessor, fit_action_stats, split_trajectories, load_training_data, require_new_export_directory,
     get_column_normalizer, get_img_preprocessor, SaveCkptCallback,
 )
 
@@ -51,7 +52,7 @@ def lejepa_forward(self, batch, stage, cfg):
 def delta_jepa_forward(self, batch, stage, cfg):
     batch['action'] = torch.nan_to_num(batch['action'], 0.0)
     output = self.model.encode(batch)
-    output.update(self.model.losses(output, batch['raw_action'], cfg.loss.action.weight))
+    output.update(self.model.losses(output, batch['action'], cfg.loss.action.weight))
     self.log_dict(
         {f'{stage}/{k}': v.detach() for k, v in output.items() if 'loss' in k},
         on_step=True, sync_dist=True,
@@ -79,19 +80,26 @@ def run(cfg):
     transforms = [get_img_preprocessor(source='pixels', target='pixels', img_size=cfg.img_size)]
     rnd_gen = torch.Generator().manual_seed(cfg.seed)
     if is_delta:
-        subsets, splits = split_trajectories(
-            dataset, cfg.val_trajectories, cfg.test_trajectories, cfg.split_seed,
-            goal_offset_steps=cfg.data.goal_offset_steps,
-        )
+        metadata_path = cfg.training_metadata_path
+        if metadata_path:
+            subsets, splits, mean, std = load_training_data(metadata_path, dataset, dataset_name)
+        else:
+            subsets, splits = split_trajectories(
+                dataset, cfg.val_trajectories, cfg.test_trajectories, cfg.split_seed,
+                goal_offset_steps=cfg.data.goal_offset_steps,
+            )
+            mean, std = fit_action_stats(dataset, splits['train'])
         train_set, val_set = subsets['train'], subsets['val']
-        mean, std = fit_action_stats(dataset, splits['train'])
-        transforms.append(ActionPreprocessor(mean, std, dataset.num_steps))
+        transforms.append(ActionPreprocessor(mean, std))
         export_dir.mkdir(parents=True, exist_ok=True)
-        np.savez(
-            export_dir / 'training_data.npz', **splits,
-            action_mean=mean.numpy(), action_std=std.numpy(),
-            dataset_name=dataset_name,
-        )
+        if metadata_path:
+            shutil.copyfile(metadata_path, export_dir / 'training_data.npz')
+        else:
+            np.savez(
+                export_dir / 'training_data.npz', **splits,
+                action_mean=mean.numpy(), action_std=std.numpy(),
+                dataset_name=dataset_name,
+            )
     else:
         for col in cfg.data.dataset.keys_to_load:
             if not col.startswith('pixels'):

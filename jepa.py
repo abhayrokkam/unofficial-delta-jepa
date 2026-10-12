@@ -163,7 +163,7 @@ class DeltaJEPA(JEPA):
         self.action_decoder = action_decoder
         self.history_size = history_size
 
-    def losses(self, output, raw_actions, action_weight=10.0):
+    def losses(self, output, actions, action_weight=10.0):
         emb, act_emb = output['emb'], output['act_emb']
         # Teacher forcing over the full LDAD window with LeWM's context length
         predictions = []
@@ -174,7 +174,7 @@ class DeltaJEPA(JEPA):
             )[:, -1:])
         pred_emb = torch.cat(predictions, dim=1)
         pred_loss = F.mse_loss(pred_emb, emb[:, 1:])
-        action_loss = self.action_decoder.loss(emb, raw_actions)
+        action_loss = self.action_decoder.loss(emb, actions)
         return {
             'pred_loss': pred_loss,
             'action_loss': action_loss,

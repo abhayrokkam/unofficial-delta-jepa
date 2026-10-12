@@ -9,7 +9,6 @@ def get_img_preprocessor(source: str, target: str, img_size: int = 224):
     resize = dt.transforms.Resize(img_size, source=source, target=target)
     return dt.transforms.Compose(to_image, resize)
 
-
 class ZScoreNormalizer:
     """Picklable z-score normalizer — uses a class instead of a closure so it
     survives pickle when DataLoader workers are spawned (required by LanceDataset)."""
@@ -20,7 +19,6 @@ class ZScoreNormalizer:
 
     def __call__(self, x):
         return ((x - self.mean) / self.std).float()
-
 
 def get_column_normalizer(dataset, source: str, target: str):
     """Get normalizer for a specific column in the dataset."""
@@ -60,18 +58,15 @@ class SaveCkptCallback(Callback):
         )
 
 class ActionPreprocessor:
-    """Normalize predictor inputs and retain unnormalized LDAD targets."""
+    """Standardize actions shared by predictor inputs and LDAD targets."""
 
-    def __init__(self, mean, std, num_steps):
+    def __init__(self, mean, std):
         self.normalize = ZScoreNormalizer(mean, std)
-        self.num_steps = num_steps
 
     def __call__(self, sample):
         action = sample['action'].float()
-        sample['raw_action'] = action.reshape(self.num_steps, -1).clone()
         sample['action'] = self.normalize(action)
         return sample
-
 
 def require_new_export_directory(path):
     if path.exists() and any(path.iterdir()):
@@ -79,7 +74,6 @@ def require_new_export_directory(path):
             f'{path}: existing run artifacts must not be overwritten. '
             'Use a new output_model_name or STABLEWM_HOME for a corrected-split run.'
         )
-
 
 def split_trajectories(dataset, val_count=50, test_count=500, seed=3072, goal_offset_steps=0):
     """Keep short training windows while reserving control-eligible holdouts."""
@@ -99,14 +93,25 @@ def split_trajectories(dataset, val_count=50, test_count=500, seed=3072, goal_of
     if not len(train):
         raise ValueError('No training trajectories remain after validation/test holdouts.')
     splits = {'val': val, 'test': test, 'train': train}
+    return trajectory_subsets(dataset, splits), splits
+
+def trajectory_subsets(dataset, splits):
     clip_episodes = np.array([ep for ep, _ in dataset.clip_indices])
-    subsets = {
+    return {
         key: torch.utils.data.Subset(
             dataset, np.flatnonzero(np.isin(clip_episodes, ids)).tolist(),
         ) for key, ids in splits.items()
     }
-    return subsets, splits
 
+def load_training_data(path, dataset, dataset_name):
+    """Reuse a paired run's saved splits and predictor action statistics."""
+    with np.load(path, allow_pickle=False) as saved:
+        if str(saved['dataset_name']) != dataset_name:
+            raise ValueError(f'{path}: use the saved dataset name/path {saved["dataset_name"]!s}.')
+        splits = {key: saved[key].copy() for key in ('train', 'val', 'test')}
+        mean = torch.from_numpy(saved['action_mean'].copy())
+        std = torch.from_numpy(saved['action_std'].copy())
+    return trajectory_subsets(dataset, splits), splits, mean, std
 
 def fit_action_stats(dataset, episodes):
     actions = dataset.get_col_data('action')

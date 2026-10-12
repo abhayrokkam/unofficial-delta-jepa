@@ -12,6 +12,7 @@ val_trajectories: 50
 test_trajectories: 500
 split_seed: 3072
 ckpt_path: null
+training_metadata_path: null
 seed: 3072
 img_size: 224
 embed_dim: 192

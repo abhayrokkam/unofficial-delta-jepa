@@ -93,7 +93,7 @@ Select `tworoom`, `reacher`, or `cube` and supply the matching dataset path to t
 | Validation / test split | 50 / 500 whole trajectories | Delta-JEPA paper |
 | Batch size | 128 | Inherited LeWM setting |
 | Optimizer / weight decay | AdamW / `1e-3` | Inherited LeWM setting |
-| LDAD horizon | 5 model steps | Delta-JEPA paper ($N=5$ learnable action queries) |
+| LDAD horizon | 5 model steps | Current interpretation of the paper's $N=5$ queries; temporal units unverified |
 | Observations per window | 6 | Minimum sampled window for the selected LDAD horizon |
 | Predictor history | 1 for Two-Room; 3 for other tasks | LeWM task defaults |
 
@@ -174,6 +174,34 @@ The clips below are the first successful and first failed cases in the normalize
 | [![Normalized-target successful Two-Room episode, final frame](assets/tworoom/normalized-seed-3072-env-0-success.png)](assets/tworoom/normalized-seed-3072-env-0-success.mp4) | [![Normalized-target failed Two-Room episode, final frame](assets/tworoom/normalized-seed-3072-env-5-failure.png)](assets/tworoom/normalized-seed-3072-env-5-failure.mp4) |
 | Seed 3072 · episode ID `780` · [Watch MP4](assets/tworoom/normalized-seed-3072-env-0-success.mp4) | Seed 3072 · episode ID `4525` · [Watch MP4](assets/tworoom/normalized-seed-3072-env-5-failure.mp4) |
 
+#### Diagnostics
+
+Two planning diagnostics were evaluated first because they require **no retraining**: they reuse the epoch-50 checkpoints and test solver behavior before committing to another controlled training experiment. Both use seeds 3072–3074, the same 303 held-out episode IDs and order, start step `0`, case seed `42`, goal offset `100`, and control budget `150`. Saved splits, action statistics and model weights are unchanged. CEM retains 300 candidates, 30 elites, 10 iterations, and a five-model-step horizon.
+
+##### 1. Imagined versus executed actions
+
+**Why:** The sampled actions from the Gaussian distribution could be out of bounds (Two-Room's executable `[-1, 1]` bounds) and CEM scores these unbounded actions. These actions get clipped right before the execution. The model can therefore assign a low cost to a plan that the agent will execute differently. [The action-bounds diagnostic](diagnostics/cem_action_bounds.py) clamps candidates to the environment bounds, converted using the saved predictor action mean/std, **before model scoring and elite updates**.
+
+| Training seed | Original CEM | Bounded CEM | Net additional successes |
+| --- | --- | --- | --- |
+| 3072 | 264 / 303 (87.13%) | 267 / 303 (88.12%) | +3 |
+| 3073 | 276 / 303 (91.09%) | 271 / 303 (89.44%) | -5 |
+| 3074 | 267 / 303 (88.12%) | 268 / 303 (88.45%) | +1 |
+
+Mean success changed from **88.78% ± 1.68 pp** to **88.67% ± 0.56 pp**, a **0.11-percentage-point decrease**. Bounding improved seeds 3072 and 3074 but reduced seed 3073.
+
+##### 2. Loss of a good route through elite averaging
+
+**Why:** CEM averaged the last 30 elites of the tenth iteration for the action that had to be executed in the environment. This average could potentially be worse than one of those individual elites. [The elite-mean diagnostic](diagnostics/cem_elite_mean.py) bounds candidates in both arms and compares the final elite mean with the lowest-cost sampled plan retained across all CEM iterations. Candidate sampling and distribution updates are unchanged; only the returned plan differs.
+
+| Training seed | Bounded elite mean | Bounded best candidate | Net additional successes |
+| --- | --- | --- | --- |
+| 3072 | 267 / 303 (88.12%) | 270 / 303 (89.11%) | +3 |
+| 3073 | 271 / 303 (89.44%) | 280 / 303 (92.41%) | +9 |
+| 3074 | 268 / 303 (88.45%) | 274 / 303 (90.43%) | +6 |
+
+Mean success increased from **88.67% ± 0.56 pp** to **90.65% ± 1.36 pp**, an improvement of **1.98 percentage points**. Relative to original CEM, **bounding plus best-candidate retention** improved the mean by **1.87 percentage points**.
+
 #### Evaluation protocol and comparison with the paper
 
 The Delta-JEPA paper reports control evaluation on 500 held-out test trajectories. This reproduction evaluates each of the three trained models on the same **303 held-out trajectories**, using a 100-step goal offset and a 150-step control budget.
@@ -194,6 +222,7 @@ The paper is the ground truth, but it does not specify every implementation deta
 
 | Unresolved detail | Current decision | Reason |
 | --- | --- | --- |
+| Temporal meaning of `N=5` | Five frame-skipped model steps spanning 25 raw environment steps. Each of the five LDAD queries reconstructs a packed block of five standardized actions. | [Delta-JEPA Eq. 6](https://arxiv.org/html/2606.31232v1#S3.S5) specifies action-sequence decoding and five learned queries; [LeWM Appendix D](https://arxiv.org/html/2603.19312v1#A4) groups five raw actions per model step. The paper does not explicitly resolve whether queries correspond to raw actions or action blocks.|
 | Prediction window and context | Predict all five transitions with sliding task-specific LeWM history, using shorter initial contexts. | Six observations support LDAD while preserving the predictor context; its history is not enlarged to fit the endpoint interval. |
 | LDAD residual stream and initialization | Width 192; queries initialized from Normal(0, 0.02); dropout 0; LeWM AdaLN-zero blocks; LayerNorm followed by a linear action output head. | Reuses the existing Transformer design. These details agree with [point-lewm](https://github.com/fafraob/point-lewm) code but are not established by the paper. Head dimension 64 does not determine the residual width. |
 | Numerical action scaling | Z-scored executed actions for both LDAD targets and forward predictor inputs, using the same mean/std. | The paper does not establish numerical target normalization. This choice improved the paired Two-Room results at fixed λ=10; see [Ablations](#ablations). |

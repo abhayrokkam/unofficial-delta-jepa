@@ -289,14 +289,15 @@ class ARPredictor(nn.Module):
         return x
 
 class LatentDifferenceActionDecoder(nn.Module):
-    """Decode N executed actions from z[t+N] - z[t] (paper Eq. 6)."""
+    """Decode N raw actions or action blocks from endpoint latent displacement."""
 
     def __init__(
         self, latent_dim, action_dim, horizon=5, depth=3, heads=8,
-        dim_head=64, mlp_dim=512, dropout=0.0,
+        dim_head=64, mlp_dim=512, dropout=0.0, raw_actions=False,
     ):
         super().__init__()
         self.horizon = horizon
+        self.raw_actions = raw_actions
         self.action_queries = nn.Parameter(torch.randn(1, horizon, latent_dim) * 0.02)
         self.transformer = Transformer(
             latent_dim, latent_dim, action_dim, depth, heads, dim_head,
@@ -309,9 +310,14 @@ class LatentDifferenceActionDecoder(nn.Module):
 
     def loss(self, emb, actions):
         N = self.horizon
-        delta = emb[:, N:] - emb[:, :-N]
-        targets = torch.stack(
-            [actions[:, t:t + N] for t in range(emb.size(1) - N)], dim=1,
-        )
+        if self.raw_actions:
+            # Adjacent sampled observations span one block of N raw actions.
+            delta = emb[:, 1:] - emb[:, :-1]
+            targets = actions[:, :emb.size(1) - 1].unflatten(-1, (N, -1))
+        else:
+            delta = emb[:, N:] - emb[:, :-N]
+            targets = torch.stack(
+                [actions[:, t:t + N] for t in range(emb.size(1) - N)], dim=1,
+            )
         predictions = self(delta.flatten(0, 1)).reshape_as(targets)
         return F.mse_loss(predictions, targets)

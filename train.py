@@ -109,10 +109,13 @@ def run(cfg):
         )
 
     with open_dict(cfg):
-        action_dim = cfg.data.dataset.frameskip * dataset.get_dim('action')
+        raw_action_dim = dataset.get_dim('action')
+        action_dim = cfg.data.dataset.frameskip * raw_action_dim
         cfg.model.action_encoder.input_dim = action_dim
         if is_delta:
-            cfg.model.action_decoder.action_dim = action_dim
+            cfg.model.action_decoder.action_dim = (
+                raw_action_dim if cfg.model.action_decoder.get('raw_actions', False) else action_dim
+            )
 
     dataset.transform = spt.data.transforms.Compose(*transforms)
 

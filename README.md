@@ -93,7 +93,7 @@ Select `tworoom`, `reacher`, or `cube` and supply the matching dataset path to t
 | Validation / test split | 50 / 500 whole trajectories | Delta-JEPA paper |
 | Batch size | 128 | Inherited LeWM setting |
 | Optimizer / weight decay | AdamW / `1e-3` | Inherited LeWM setting |
-| LDAD horizon | 5 model steps | Current interpretation of the paper's $N=5$ queries; temporal units unverified |
+| LDAD horizon | 5 model steps (25 environment steps) | Retained after the [temporal-horizon ablation](#ldad-temporal-horizon-five-raw-actions) |
 | Observations per window | 6 | Minimum sampled window for the selected LDAD horizon |
 | Predictor history | 1 for Two-Room; 3 for other tasks | LeWM task defaults |
 
@@ -222,8 +222,7 @@ The paper is the ground truth, but it does not specify every implementation deta
 
 | Unresolved detail | Current decision | Reason |
 | --- | --- | --- |
-| Temporal meaning of `N=5` | Five frame-skipped model steps spanning 25 raw environment steps. Each of the five LDAD queries reconstructs a packed block of five standardized actions. | [Delta-JEPA Eq. 6](https://arxiv.org/html/2606.31232v1#S3.S5) specifies action-sequence decoding and five learned queries; [LeWM Appendix D](https://arxiv.org/html/2603.19312v1#A4) groups five raw actions per model step. The paper does not explicitly resolve whether queries correspond to raw actions or action blocks.|
-| Prediction window and context | Predict all five transitions with sliding task-specific LeWM history, using shorter initial contexts. | Six observations support LDAD while preserving the predictor context; its history is not enlarged to fit the endpoint interval. |
+| Prediction window and context | Compute prediction loss once for each of the five transitions in the extracted six-observation sequence. With history size 3, the successive context lengths are `[1, 2, 3, 3, 3]`; Two-Room uses history size 1, giving `[1, 1, 1, 1, 1]`. | Context grows from the sequence start, then slides at the configured history limit. The alternative would extract three overlapping four-observation windows and restart context in each, producing `[1, 2, 3]`, `[1, 2, 3]`, `[1, 2, 3]`. |
 | LDAD residual stream and initialization | Width 192; queries initialized from Normal(0, 0.02); dropout 0; LeWM AdaLN-zero blocks; LayerNorm followed by a linear action output head. | Reuses the existing Transformer design. These details agree with [point-lewm](https://github.com/fafraob/point-lewm) code but are not established by the paper. Head dimension 64 does not determine the residual width. |
 | Numerical action scaling | Z-scored executed actions for both LDAD targets and forward predictor inputs, using the same mean/std. | The paper does not establish numerical target normalization. This choice improved the paired Two-Room results at fixed λ=10; see [Ablations](#ablations). |
 | Optimizer and schedule | AdamW, betas (0.9, 0.999), epsilon `1e-8`, weight decay `1e-3`; 1% linear warmup from zero followed by cosine decay to zero. | Inherits the LeWM training framework. The paper states the learning rate but does not disclose these choices. |
@@ -295,3 +294,21 @@ The clips below are from the original unnormalized-target baseline: the first su
 | --- | --- |
 | [![Successful Two-Room episode, final frame](assets/tworoom/seed-3072-env-0-success.png)](assets/tworoom/seed-3072-env-0-success.mp4) | [![Failed Two-Room episode, final frame](assets/tworoom/seed-3072-env-5-failure.png)](assets/tworoom/seed-3072-env-5-failure.mp4) |
 | Seed 3072 · episode ID `780` · [Watch MP4](assets/tworoom/seed-3072-env-0-success.mp4) | Seed 3072 · episode ID `4525` · [Watch MP4](assets/tworoom/seed-3072-env-5-failure.mp4) |
+
+### LDAD temporal horizon: five raw actions
+
+**Why:** This controlled experiment tested whether LDAD would produce better planning representations when its five queries reconstruct **five raw environment actions spanning five environment steps**, instead of five frame-skipped action blocks spanning 25 environment steps. Both variants use normalized action targets.
+
+The alternative uses the displacement between adjacent sampled observations, which are five environment steps apart. Each query reconstructs one two-dimensional Two-Room action, reducing the LDAD output head from ten values per query to two. The same six-observation batch supplies five adjacent endpoint pairs, covering the same 25 raw action targets as the five-block baseline. LDAD still receives only latent displacement, with mean-squared-error reduction and λ=10 unchanged.
+
+All three models were trained from scratch for 50 epochs with seeds 3072–3074. Each reused its paired baseline's `training_data.npz` byte-for-byte, preserving the 9,450 / 50 / 500 train/validation/test splits and action statistics. Only LDAD's endpoint interval, target grouping and required output-head dimension changed.
+
+| Training seed | Successful episodes | Failed episodes | Five raw actions | Five frame-skipped baseline |
+| --- | --- | --- | --- | --- |
+| 3072 | 113 / 303 | 190 / 303 | 37.29% | 87.13% |
+| 3073 | 197 / 303 | 106 / 303 | 65.02% | 91.09% |
+| 3074 | 217 / 303 | 86 / 303 | 71.62% | 88.12% |
+
+**Mean success rate: 57.98% ± 14.87 percentage points**, compared with **88.78% ± 1.68** for the normalized five-block baseline. Means and population standard deviations use the three unrounded seed rates on 303 cases per seed.
+
+This was an **unsuccessful ablation**: mean success fell by **30.80 percentage points**, with lower performance for every seed and substantially greater variation across seeds. The default remains five frame-skipped model steps spanning 25 environment steps; the five-raw-action alternative did not improve this reproduction. These results retain the reduced 303-case protocol and do not constitute the paper's 500-trajectory benchmark.
